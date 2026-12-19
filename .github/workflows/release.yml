@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build DMG and publish release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build Release app
+        run: |
+          set -euo pipefail
+          xcodebuild -project Skyflare.xcodeproj -target Skyflare -configuration Release \
+            SYMROOT="$RUNNER_TEMP/sym" OBJROOT="$RUNNER_TEMP/obj" \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
+            build
+          APP="$RUNNER_TEMP/sym/Release/Skyflare.app"
+          test -d "$APP"
+          lipo -archs "$APP/Contents/MacOS/Skyflare" | grep -q arm64
+          lipo -archs "$APP/Contents/MacOS/Skyflare" | grep -q x86_64
+
+      - name: Ad-hoc sign and verify
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/sym/Release/Skyflare.app"
+          cat > "$RUNNER_TEMP/empty.entitlements" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict/></plist>
+          PLIST
+          codesign --force --sign - --entitlements "$RUNNER_TEMP/empty.entitlements" --timestamp=none "$APP"
+          codesign --verify --deep --strict "$APP"
+          if codesign -d --entitlements :- "$APP" 2>/dev/null | grep -q 'get-task-allow'; then
+            echo "get-task-allow entitlement must not be present"
+            exit 1
+          fi
+
+      - name: Create DMG and checksum
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          APP="$RUNNER_TEMP/sym/Release/Skyflare.app"
+          STAGE="$RUNNER_TEMP/dmg/Skyflare"
+          mkdir -p "$STAGE"
+          ditto "$APP" "$STAGE/Skyflare.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "Skyflare" -srcfolder "$RUNNER_TEMP/dmg/Skyflare" -ov -format UDZO "$RUNNER_TEMP/Skyflare-$VERSION.dmg"
+          hdiutil verify "$RUNNER_TEMP/Skyflare-$VERSION.dmg"
+          (cd "$RUNNER_TEMP" && shasum -a 256 "Skyflare-$VERSION.dmg" > "Skyflare-$VERSION.dmg.sha256")
+          cat "$RUNNER_TEMP/Skyflare-$VERSION.dmg.sha256"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          ## Skyflare ${VERSION}
+
+          开源的 macOS 桌面控制 Agent — **Control, reimagined.**
+
+          ### 系统要求
+          - macOS 14 或更高版本
+          - Apple Silicon / Intel 通用二进制
+
+          ### 安装
+          1. 下载下方的 DMG 附件，打开后把 Skyflare 拖入 Applications。
+          2. 本版本使用 ad-hoc 签名，未经 Apple 公证。首次打开如被拦截：
+             前往「系统设置 → 隐私与安全性」，点击「仍要打开」；或右键 App → 打开。
+             命令行用户可运行：`xattr -dr com.apple.quarantine /Applications/Skyflare.app`
+          3. 首次启动后按应用内提示授予辅助功能、屏幕录制等权限，并在「API 与模型」中配置模型与 API Key。
+
+          ### 校验
+          下载同目录的 `.dmg.sha256` 文件，与 DMG 放在同一文件夹后执行：
+          `shasum -a 256 -c *.dmg.sha256`
+
+          ### 说明
+          - **1.0 Alpha**：尚未完成真实云端账号的系统性验收，请勿用于交易、凭据或敏感文档。
+          - 每次重新构建后签名哈希会变化，系统权限可能需要重新授予。
+          NOTES
+          PRERELEASE=""
+          case "$GITHUB_REF_NAME" in
+            *-*) PRERELEASE="--prerelease" ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" \
+            "$RUNNER_TEMP/Skyflare-$VERSION.dmg" \
+            "$RUNNER_TEMP/Skyflare-$VERSION.dmg.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Skyflare $VERSION" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            $PRERELEASE
