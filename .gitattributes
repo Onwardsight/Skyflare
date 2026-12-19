@@ -1,0 +1,5 @@
+# Historical HTML test pages and documentation are not application source
+*.html linguist-documentation
+*.html linguist-detectable=false
+Tests/index.html linguist-documentation
+docs/** linguist-documentation

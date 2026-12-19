@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-checks:
+    name: Offline checks
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and run offline checks
+        run: |
+          swiftc Core/*.swift Tests/Checks.swift -o /tmp/skyflare-check
+          /tmp/skyflare-check
+
+  build:
+    name: Unsigned app build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build Skyflare (Debug, unsigned)
+        run: |
+          xcodebuild -project Skyflare.xcodeproj -target Skyflare -configuration Debug CODE_SIGNING_ALLOWED=NO -quiet build

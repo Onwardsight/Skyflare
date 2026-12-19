@@ -1,0 +1,24 @@
+# macOS
+.DS_Store
+
+# Xcode user data and build artifacts
+xcuserdata/
+**/xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+*.xcresult
+.swiftpm/
+.build/
+
+# Local-only assets, not part of the open-source repository (kept on disk)
+/Releases/
+/Design/
+/Reports/
+
+# Secrets and local configuration
+.env
+.env.*
+.dev.vars
+*.pem
+*.p12
