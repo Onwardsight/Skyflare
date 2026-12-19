@@ -25,7 +25,6 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="#安全与隐私">安全与隐私</a> ·
   <a href="#开发与验证">开发与验证</a> ·
-  <a href="#海报">海报</a> ·
   <a href="#参与贡献">参与贡献</a>
 </p>
 
@@ -159,7 +158,7 @@ CI 在每次 push / PR 时运行离线检查与未签名 Debug 构建。需要�
 | `App/` | SwiftUI / AppKit 界面、悬浮条、覆盖层、设置与 About |
 | `Core/` | 任务循环、模型网关、感知、动作、安全、语音与体检 |
 | `Tests/` / `Probe/` | 离线检查与实机集成探针 |
-| `docs/assets/` | README 使用的海报与图标（由原始设计稿等比缩放） |
+| `docs/assets/` | README 顶部的横版海报（由原始设计稿等比缩放） |
 | [Architecture.md](Architecture.md) | 当前架构、模块地图与信任边界 |
 
 <details>
@@ -171,20 +170,6 @@ CI 在每次 push / PR 时运行离线检查与未签名 Debug 构建。需要�
 - 1.0-alpha 尚未完成真实云端账号的系统性验收。
 
 </details>
-
-## 海报
-
-<p align="center">
-  <img src="docs/assets/icon.png" width="72" alt="Skyflare 应用图标">
-</p>
-
-<p align="center">
-  <img src="docs/assets/poster-main.jpg" width="76%" alt="Skyflare — Control, reimagined. 主视觉海报">
-</p>
-
-<p align="center">
-  <img src="docs/assets/poster-vertical.jpg" width="32%" alt="Skyflare — Control, reimagined. 竖版海报">
-</p>
 
 ## 参与贡献
 
