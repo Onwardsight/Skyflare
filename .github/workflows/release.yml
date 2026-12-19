@@ -65,7 +65,7 @@ jobs:
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          ## Skyflare ${VERSION}
+          ## Skyflare __VERSION__
 
           开源的 macOS 桌面控制 Agent — **Control, reimagined.**
 
@@ -88,6 +88,7 @@ jobs:
           - **1.0 Alpha**：尚未完成真实云端账号的系统性验收，请勿用于交易、凭据或敏感文档。
           - 每次重新构建后签名哈希会变化，系统权限可能需要重新授予。
           NOTES
+          sed -i '' "s/__VERSION__/$VERSION/g" "$RUNNER_TEMP/release-notes.md"
           PRERELEASE=""
           case "$GITHUB_REF_NAME" in
             *-*) PRERELEASE="--prerelease" ;;
