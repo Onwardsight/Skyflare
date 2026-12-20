@@ -1,0 +1,26 @@
+name: Update release notes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/release-notes/v2.0.0.md
+      - .github/workflows/update-release-notes.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    name: Update v2.0.0 release notes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Update release body
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release edit v2.0.0 \
+            --repo "$GITHUB_REPOSITORY" \
+            --notes-file .github/release-notes/v2.0.0.md

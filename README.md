@@ -34,6 +34,9 @@
 > [!WARNING]
 > **2.0.0 —— 请先读再装。** Skyflare 没有沙盒，能读取辅助功能树并注入系统级键鼠事件；模型端点会收到任务目标和窗口上下文（开启 vision 时含窗口截图）。请只在可分享的窗口使用云端模式，不要用于无人值守、交易、凭据或敏感文档。
 
+> [!NOTE]
+> **为什么没有 Apple 公证？** 开发者是一名初中生，目前没有能力购买 Apple 的付费开发者账号和公证证书，因此本应用使用 ad-hoc 签名、没有经过 Apple 公证。首次打开时 macOS 可能会拦截并提示“无法验证开发者”或“可能包含恶意软件”，这并不代表它是恶意软件。请只从本仓库的 [GitHub Releases](https://github.com/Onwardsight/Skyflare/releases) 下载，并用同目录的 `.dmg.sha256` 校验文件完整性；被拦截时的打开方法见下方[完整操作指南](#完整操作指南)。
+
 ## 为什么是 Skyflare
 
 <table>
@@ -93,7 +96,7 @@
 1. 从 [GitHub Releases](https://github.com/Onwardsight/Skyflare/releases) 下载最新版 `Skyflare-*.dmg` 以及同名 `.dmg.sha256` 文件。
 2. 可选校验：把 `.dmg.sha256` 与 DMG 放在同一目录，运行 `shasum -a 256 -c Skyflare-*.dmg.sha256`。
 3. 打开 DMG，把 **Skyflare.app** 拖入 **Applications（应用程序）**，然后推出 DMG。
-4. 本版本使用 ad-hoc 签名，未经 Apple 公证。首次打开若被系统拦截：前往「系统设置 → 隐私与安全性」，点击「仍要打开」；或右键 App →「打开」；也可在终端执行：`xattr -dr com.apple.quarantine /Applications/Skyflare.app`。
+4. 本版本使用 ad-hoc 签名，未经 Apple 公证（开发者是初中生，暂无条件购买 Apple 付费公证证书，详见顶部说明）。首次打开若被系统拦截：前往「系统设置 → 隐私与安全性」，点击「仍要打开」；或右键 App →「打开」；也可在终端执行：`xattr -dr com.apple.quarantine /Applications/Skyflare.app`。
 5. 请始终从 `/Applications/Skyflare.app` 启动，不要同时运行多个 Skyflare 副本或旧版备份，否则它们会共享偏好、钥匙串条目和全局快捷键。
 
 ### 2. 手动授予系统权限（macOS 27.3 及以上）
