@@ -8,7 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-456419?style=flat-square&amp;labelColor=1B2F14" alt="License: GPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-456419?style=flat-square&amp;labelColor=1B2F14" alt="macOS 14+">
   <img src="https://img.shields.io/badge/Swift-5-456419?style=flat-square&amp;labelColor=1B2F14" alt="Swift 5">
-  <img src="https://img.shields.io/badge/status-1.0%20alpha-456419?style=flat-square&amp;labelColor=1B2F14" alt="1.0 alpha">
+  <img src="https://img.shields.io/badge/status-2.0.0-456419?style=flat-square&amp;labelColor=1B2F14" alt="2.0.0">
 </p>
 
 <h3 align="center">把目标说清楚，剩下的交给它。</h3>
@@ -22,14 +22,17 @@
 <p align="center">
   <a href="#为什么是-skyflare">为什么是 Skyflare</a> ·
   <a href="#工作原理">工作原理</a> ·
-  <a href="#快速开始">快速开始</a> ·
+  <a href="#完整操作指南">完整操作指南</a> ·
   <a href="#安全与隐私">安全与隐私</a> ·
   <a href="#开发与验证">开发与验证</a> ·
   <a href="#参与贡献">参与贡献</a>
 </p>
 
+> [!CAUTION]
+> **内置新手引导页面目前有已知问题，请不要按照应用内的引导页操作。** 首次启动如进入引导页，请忽略其中的权限步骤，按下方 [完整操作指南](#完整操作指南) 手动完成系统授权与模型配置，再回到应用点击「重新检查权限」继续。应用内引导页对 macOS 27.3 及以上的辅助功能权限和「录屏与屏幕捕捉」位置说明不准确。
+
 > [!WARNING]
-> **1.0 Alpha —— 请先读再装。** Skyflare 没有沙盒，能读取辅助功能树并注入系统级键鼠事件；模型端点会收到任务目标和窗口上下文（开启 vision 时含窗口截图）。请只在可分享的窗口使用云端模式，不要用于无人值守、交易、凭据或敏感文档。
+> **2.0.0 —— 请先读再装。** Skyflare 没有沙盒，能读取辅助功能树并注入系统级键鼠事件；模型端点会收到任务目标和窗口上下文（开启 vision 时含窗口截图）。请只在可分享的窗口使用云端模式，不要用于无人值守、交易、凭据或敏感文档。
 
 ## 为什么是 Skyflare
 
@@ -80,34 +83,76 @@
 
 任务最多 **60 步 / 600 秒**，单个工具 **10 秒**；重复到第 4 次的调用会被阻断。完整模块、敏感信息处理与已知限制见 [Architecture.md](Architecture.md)。
 
-## 快速开始
+## 完整操作指南
 
-### 环境
+> [!CAUTION]
+> **再次提醒：内置新手引导页面目前有已知问题，请不要按照应用内的引导页操作。** 尤其是权限步骤：macOS 27.3 及以上的实际系统设置界面与引导页提示不一致。首次启动若停在引导页，请直接按下面步骤在系统设置中手动授权并配置模型；返回应用后点击「重新检查权限」或退出重开即可。
 
-- macOS 14.0 或更新版本（当前在 macOS 27.3 / Xcode 27.3 / Swift 6.4.4 上验证）
-- Xcode；工程使用本机 ad-hoc 签名，不需要开发者账号
+### 1. 安装（DMG）
 
-```sh
-git clone https://github.com/Onwardsight/Skyflare.git
-cd Skyflare
-open Skyflare.xcodeproj
-```
+1. 从 [GitHub Releases](https://github.com/Onwardsight/Skyflare/releases) 下载最新版 `Skyflare-*.dmg` 以及同名 `.dmg.sha256` 文件。
+2. 可选校验：把 `.dmg.sha256` 与 DMG 放在同一目录，运行 `shasum -a 256 -c Skyflare-*.dmg.sha256`。
+3. 打开 DMG，把 **Skyflare.app** 拖入 **Applications（应用程序）**，然后推出 DMG。
+4. 本版本使用 ad-hoc 签名，未经 Apple 公证。首次打开若被系统拦截：前往「系统设置 → 隐私与安全性」，点击「仍要打开」；或右键 App →「打开」；也可在终端执行：`xattr -dr com.apple.quarantine /Applications/Skyflare.app`。
+5. 请始终从 `/Applications/Skyflare.app` 启动，不要同时运行多个 Skyflare 副本或旧版备份，否则它们会共享偏好、钥匙串条目和全局快捷键。
 
-1. 在 Xcode 工具栏选择 **Skyflare → My Mac**，按 `⌘R` 运行。
-2. 在「系统权限与体检」中按需授权，然后到「API 与模型」填写端点、模型与 API Key，点击「保存密钥」并打开「允许所有任务使用云端/本地模型决策」。
-3. 用 `⌃Space` 显示或隐藏悬浮条，`⌘↩` 执行任务，`⇧⌘Esc` 或 Esc×2 急停。
+### 2. 手动授予系统权限（macOS 27.3 及以上）
+
+> 内置引导页会打开系统设置，但其中的说明与 macOS 27.3+ 的实际界面不一致，**请不要按引导页操作**，以本节为准。
+
+1. 打开 **系统设置 → 隐私与安全性**。
+2. **辅助功能**：
+   - 点击/进入「辅助功能」。
+   - **在 macOS 27.3 及以上版本，点击「辅助功能」后，要勾选其中的所有权限开关**（不要只开第一个，也不要漏掉任何子项）。
+   - 如果列表中没有 Skyflare：点击「+」，选择 `/Applications/Skyflare.app` 添加。若同时看到旧副本或备份，请删除旧条目，只授权当前 `/Applications/Skyflare.app`。
+3. **录屏与屏幕捕捉**：
+   - 在「隐私与安全性」页面，**点击前面的「录屏与屏幕捕捉」**。
+   - **注意：不是点击它下面的「系统录音」**。录屏权限与麦克风/系统录音权限是两个不同入口，点错不会获得录屏权限。
+   - 找到 Skyflare 并打开开关；如果系统提示需要退出并重新打开应用，按提示操作。
+4. **输入监控（可选）**：用于 `Esc×2` 急停与物理键鼠接管；不开启时仍可使用 `⇧⌘Esc` 和界面上的停止按钮。
+5. **麦克风与语音识别（可选）**：只有点击麦克风按钮或使用语音快捷键时才需要。
+6. 回到 Skyflare：
+   - 若仍在权限页，点击「重新检查权限」，等两项权限都显示已授权后再点「继续」。
+   - 若已进入主界面，在侧边栏「系统权限 → 重新检测」中确认辅助功能与屏幕录制均已授权。
+   - 若系统设置里已打开但仍显示未授权：完全退出 Skyflare 后重新打开；仍不行就在系统设置中移除旧的 Skyflare 条目，再用「+」重新添加 `/Applications/Skyflare.app`。不要重置其他应用的权限。
 
 | 权限 | 用途 |
 | --- | --- |
-| 辅助功能 | 读取窗口控件并执行点击、输入；只打开应用或标记屏幕时不需要 |
-| 屏幕录制 | 按需截图、本地 OCR，以及可选的窗口截图上传 |
-| 输入监控 | Esc×2 急停；未授权时仍可使用 `⇧⌘Esc` 与停止按钮 |
-| 麦克风与语音识别 | 点击悬浮条麦克风后才请求，用于语音听写 |
+| 辅助功能 | 进入真实任务前必需，用于定位控件、点击和输入；macOS 27.3+ 需勾选其中所有权限 |
+| 录屏与屏幕捕捉 | 进入真实任务前必需，用于按需截图、本地 OCR；位置在前面的「录屏与屏幕捕捉」，不是「系统录音」 |
+| 输入监控 | 可选；Esc×2 急停；未授权时仍可使用 `⇧⌘Esc` 与停止按钮 |
+| 麦克风与语音识别 | 可选；点击悬浮条麦克风后才请求，用于语音听写 |
 
 > [!NOTE]
 > **重新构建后如果权限失效**：ad-hoc 签名的 CDHash 每次构建都会变化，系统可能要求重新授权。需要稳定的权限时，请改用固定签名证书并安装到固定位置（如 `/Applications`）。
 >
 > **从旧版 Skydive Lite 升级**：bundle ID 与钥匙串服务已改为 `com.onwardsight.skyflare`，旧配置与密钥不会自动迁移，需要重新填写一次。
+
+### 3. 配置模型与 API 密钥
+
+1. 引导页的其余页面可按提示点「继续」/「暂不使用语音」/「打开 Skyflare」进入主界面（但不要按其中的权限说明操作）；进入主界面后打开左侧「API 与模型」。
+2. 选择「预设」（DeepSeek、OpenAI、OpenRouter、Gemini、Ollama 本机或自定义 HTTPS），确认「接口地址」与「模型」。
+3. 在「API 密钥」中填入你的密钥，点击 **「保存并启用模型」**。
+   - 新版会在密钥写入钥匙串成功后自动打开「允许所有任务使用云端/本地模型决策」，并提示“密钥已保存到钥匙串，并已启用模型决策”。
+   - 如果之后修改了「接口地址」，模型决策会自动关闭；需要保存新接口对应的密钥并重新确认。
+   - 如果发送任务时看到「模型决策尚未开启」或「未配置」：打开「决策与轨迹」中的「允许所有任务使用云端/本地模型决策」，或重新点击「保存并启用模型」。
+4. 密钥只保存在 macOS 钥匙串（服务 `com.onwardsight.skyflare`，账号为规范化后的接口地址），不会写入项目文件或 README。若系统弹出钥匙串访问确认，请选择「始终允许」；如果提示签名副本或无权限，退出旧副本后在当前应用重新保存一次密钥。
+5. 点击引导页的「检查配置」或直接发送任务测试；如失败，请根据界面给出的中文错误检查接口地址、模型名称、账户额度和网络。
+
+### 4. 使用悬浮栏与主界面
+
+- `⌃Space` 显示或隐藏悬浮栏，`⌘↩` 发送任务，`⇧⌘Esc` 急停；`Esc×2`（需输入监控）也可急停，悬浮栏内也有停止按钮。
+- 主界面左侧依次为：任务、近期任务、运行日志，以及设置项（API 与模型、行为与快捷键、系统权限、性能统计、关于）。
+- 输入任务后可切换模式：**执行**（真实操作）、**引导**（只读引导，由你手动操作）、**预演**（只规划不执行）。
+- 有副作用的操作会弹出确认浮窗（15 秒倒计时，超时视为跳过）；运行时可以暂停、继续、追加要求或停止。任务完成后可在「近期任务」追问，仅保留当前进程最近 8 条摘要。
+- 首次启动或升级后，建议先做一个小任务验证权限、模型与密钥是否都正常。
+
+### 5. 常见问题
+
+- **引导页让我点的开关和系统设置对不上**：以本指南第 2 节为准；辅助功能要勾选全部权限，录屏要点击前面的「录屏与屏幕捕捉」而不是下面的「系统录音」。
+- **保存了 API 密钥但发送任务仍提示未配置**：确认「允许所有任务使用云端/本地模型决策」已打开，或重新点击「保存并启用模型」；更改接口地址后需要重新确认。
+- **新版安装后权限失效**：ad-hoc 签名每次重建都会改变签名哈希，需要为新副本重新授权；不要删除其他应用的权限。
+- **公开发布包与本地原型版的区别**：公开仓库和公开 DMG 不包含仅限本机体验的第三方 Skydive 影片、键盘图、音频、Stills 以及额外光标图标；缺失处会使用内置回退样式和 macOS 系统箭头。
 
 ## 安全与隐私
 
@@ -142,16 +187,37 @@ Skyflare 把界面状态发给你自己配置的模型端点（仅 HTTPS；Ollam
 - 第三方模型服务的数据处理策略由该服务决定。安全细节与漏洞报告方式见 [SECURITY.md](SECURITY.md)。
 
 > [!CAUTION]
-> 这是一个 1.0 alpha 项目，不是生产级产品。不要用它处理交易、凭据、敏感文档，或让它无人值守地运行。
+> 这是一个 2.0.0 项目，仍不是生产级产品，尚未完成真实云端账号的系统性验收。不要用它处理交易、凭据、敏感文档，或让它无人值守地运行。
 
 ## 开发与验证
 
-```sh
-# 离线检查：不访问网络、不操作真实应用，当前 102 项全部通过
-swiftc Core/*.swift Tests/Checks.swift -o /tmp/skyflare-check && /tmp/skyflare-check
-```
+### 从源码运行（开发）
 
-CI 在每次 push / PR 时运行离线检查与未签名 Debug 构建。需要终端辅助功能权限的实机探针位于 `Probe/`，会真实操作 Safari，详见源码。
+- macOS 14.0 或更新版本（当前在 macOS 27.3 / Xcode 27.3 上验证）
+- Xcode；工程默认使用 ad-hoc 签名，不需要开发者账号
+
+~~~sh
+git clone https://github.com/Onwardsight/Skyflare.git
+cd Skyflare
+open Skyflare.xcodeproj
+~~~
+
+在 Xcode 工具栏选择 **Skyflare → My Mac**，按 ⌘R 运行；或执行：
+
+~~~sh
+xcodebuild -project Skyflare.xcodeproj -target Skyflare -configuration Release build
+~~~
+
+### 离线检查与基准
+
+~~~sh
+# 离线检查：不访问网络、不操作真实应用（主套件 435 项）
+swiftc Core/*.swift Tests/Checks.swift -o /tmp/skyflare-check && /tmp/skyflare-check
+# 离线基准与规则检查：合成输入与假事件接收器，不读桌面、网络或钥匙串（15 个场景）
+swiftc Core/*.swift Tests/Benchmark.swift -o /tmp/skyflare-bench && /tmp/skyflare-bench
+~~~
+
+CI 在每次 push / PR 时运行离线检查与未签名 Debug 构建。需要终端辅助功能权限的实机探针位于 `Probe/`，会真实操作 Safari（输出一行 JSON：`ok`、失败原因与耗时），详见源码。
 
 | 目录 | 内容 |
 | --- | --- |
@@ -162,12 +228,16 @@ CI 在每次 push / PR 时运行离线检查与未签名 Debug 构建。需要�
 | [Architecture.md](Architecture.md) | 当前架构、模块地图与信任边界 |
 
 <details>
-<summary><b>1.0 Alpha 已知缺口</b></summary>
+<summary><b>2.0.0 已知缺口</b></summary>
 
 - 本地 TTS（`LocalSpeechOutput`）尚未接入，语音输入只写入悬浮条文本框。
 - `FrameGate`、`Extensions.swift` 中的 BargeIn / LiveVision / Coordination / LongTermMemory / Workflow / DesktopClient 协议与 `SafetyEngine.evaluate` 尚未接入主流程。
-- 物理输入抢占让权逻辑（`InputArbiter.interruptOnUserInput`）在产品路径中关闭；当前生效的是 Esc×2、`⇧⌘Esc` 与停止按钮。
-- 1.0-alpha 尚未完成真实云端账号的系统性验收。
+- Drive 模式已启用物理键鼠抢占让权（点击 Skyflare 自己的 HUD / 确认窗、快捷键、纯鼠标移动除外）；Guide 与 Dry-run 模式不启用；Esc×2、`⇧⌘Esc` 与停止按钮仍然生效。
+- 2.0.0 尚未完成真实云端账号的系统性验收；目前也没有足够样本支持任何固定任务成功率，请以实际任务与模型结果为准。
+- 聚焦现在使用普通回车，不再通过访达打开。共享宿主无 URL 的结果须稳定选中并匹配应用分类与内置别名，打开后检查前台应用标识和路径。尚未全面验证其他系统版本及第三方应用。
+- 本机完整版位于 Releases/Skyflare-2.0-alpha-Local，使用隔离标识 com.onwardsight.skyflare.localfull，仅供内部原型体验。额外光标和图标仅装入本地包；缺少光标资源时使用 macOS 系统箭头。
+- **内置引导页已知问题**：权限说明与 macOS 27.3+ 实际界面不一致，请勿按引导页授予权限，改用上方「完整操作指南」。公开发布包不包含 `App/OnboardingMedia/` 中来自 Skydive 拆解包的影片、键盘图、音频与 Stills（相关版权归 OpenAI 所有），缺失时使用内置回退样式；本机需要体验素材时自行放在该目录。
+- Cua Driver 桥接为实验功能（默认关闭）：只连接用户自行安装的独立 `cua-driver` CLI（`mcp --legacy-mcp`、stdio MCP、强制 standard 模式、只读观察工具白名单），在「系统权限」中提供连接检测与工具发现，不接管真实任务执行；Skyflare 不会自动下载或安装驱动。已用 0.79.3 实测握手与工具筛选；Cua Driver 尚未获得自己的辅助功能/屏幕录制权限，只读调用目前返回 `permissions_pending`。
 
 </details>
 

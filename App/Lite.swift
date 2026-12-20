@@ -7,19 +7,16 @@ import SwiftUI
   @StateObject private var control = Control()
   @Environment(\.openWindow) private var openWindow
   var body: some Scene {
-    Window("Skyflare 设置", id: "main") {
-      SettingsShell(c: control)
+    Window("Skyflare", id: "main") {
+      RootView(c: control)
     }
-    .defaultSize(width: 540, height: 450)
+    .defaultSize(width: 900, height: 620)
     .windowResizability(.contentSize)
     Window("关于 \(AppBranding.displayName)", id: "about") {
       AboutView()
         .frame(width: 480, height: 460)
     }
     .windowResizability(.contentSize)
-    Settings {
-      SettingsViews(c: control)
-    }
     .commands {
       CommandGroup(replacing: .appInfo) {
         Button("关于 \(AppBranding.displayName)") {
@@ -30,47 +27,41 @@ import SwiftUI
   }
 }
 
-private struct SettingsShell: View {
+/// Shows the permission onboarding until Accessibility and the real ScreenCaptureKit check
+/// both pass, then switches to the sidebar main window and mounts the HUD.
+struct RootView: View {
   @ObservedObject var c: Control
+  @AppStorage("skyflare.intro.finished") private var finished = false
+  private var ready: Bool { finished && c.permissionsReady }
 
   var body: some View {
-    VStack(spacing: 0) {
-      HStack(spacing: 10) {
-        Label(c.status, systemImage: c.running ? "clock" : "circle.fill")
-          .font(.callout)
-          .foregroundStyle(c.running ? Color.accentColor : .secondary)
-        Spacer()
-        Button {
-          c.hud?.toggle()
-        } label: {
-          Label("显示/隐藏悬浮条 (⌃空格)", systemImage: "capsule")
-        }
-        if c.running {
-          Button(role: .destructive) {
-            c.stop()
-          } label: {
-            Label("停止", systemImage: "stop.fill")
-          }
-        }
+    Group {
+      if ready {
+        SettingsViews(c: c)
+      } else {
+        OnboardingView(c: c)
       }
-      .padding(.horizontal, 16)
-      .padding(.vertical, 10)
-      Divider()
-      SettingsViews(c: c)
     }
-    .frame(width: 540, height: 440)
-    .onAppear {
-      c.mountHUD {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.windows.first(where: { $0.title == "Skyflare 设置" || $0.canBecomeMain })?
-          .makeKeyAndOrderFront(nil)
+    .task { c.refreshPermissions() }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+    { _ in
+      c.refreshPermissions()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .toggleHUD)) { _ in if ready { c.hud?.toggle() } }
+    .onReceive(NotificationCenter.default.publisher(for: .emergency)) { _ in c.stop() }
+    .onReceive(NotificationCenter.default.publisher(for: .pauseTask)) { _ in c.pause() }
+    .onReceive(NotificationCenter.default.publisher(for: .resumeTask)) { _ in c.resume() }
+    .onChange(of: ready, initial: true) { _, ready in
+      if ready {
+        c.mountHUD {
+          NSApp.activate(ignoringOtherApps: true)
+          NSApp.windows.first(where: { $0.title == "Skyflare" && $0.canBecomeMain })?
+            .makeKeyAndOrderFront(nil)
+        }
+      } else if c.hud?.isVisible == true {
+        c.hud?.hide()
       }
     }
     .onChange(of: c.snapshot, initial: true) { _, value in c.hud?.update(value) }
-    .onReceive(NotificationCenter.default.publisher(for: .toggleHUD)) { _ in c.hud?.toggle() }
-    .onReceive(NotificationCenter.default.publisher(for: .emergency)) { _ in c.stop() }
-    .onReceive(
-      NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-    ) { _ in c.permissions() }
   }
 }

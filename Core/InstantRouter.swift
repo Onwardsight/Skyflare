@@ -20,6 +20,8 @@ enum InstantRouter {
       return nil
     }
 
+    if ["浏览器", "默认浏览器", "browser", "default browser"].contains(where: lower.hasSuffix),
+      !["safari", "chrome", "edge", "火狐", "谷歌"].contains(where: lower.contains) { return nil }
     if let openCall = matchOpenApp(trimmed) {
       return validated([openCall])
     }

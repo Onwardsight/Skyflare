@@ -41,11 +41,56 @@ struct Node {
   var field: Bool { ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) }
   var summary: String { "\(role) \(label)" + (focus ? " • 焦点" : "") }
 }
+enum LocatorError: LocalizedError {
+  case missing, ambiguous, disabled, noCapture, visionOff
+  var errorDescription: String? {
+    switch self {
+    case .noCapture: return "未找到目标，视觉定位需要屏幕录制权限"
+    case .visionOff: return "未找到匹配文字，视觉模型未开启"
+    case .missing: return "未找到目标元素"
+    case .ambiguous: return "多个同名控件，请用 AXDOMIdentifier、AXIdentifier 或 AX角色:名称 指定目标"
+    case .disabled: return "目标控件已禁用"
+    }
+  }
+}
+
 struct SceneState {
   var pid: pid_t = 0, bundle = "", name = "", title = "", page = "", nodes = [Node](),
     window: AXUIElement?, sensitive = false, sensitiveReason = ""
   var summary: String { [name, title].filter { !$0.isEmpty }.joined(separator: " · ") }
+  /// True while the browser reports an in-flight page load (Stop-loading control or
+  /// AXWebArea AXLoaded == false / AXBusy == true).
+  var loading = false
   var browser: Bool { Apps.browsers.contains(bundle) }
+  /// Apps such as System Settings that may be viewed and guided but never operated.
+  var viewOnly: Bool { AppCatalog.viewOnlyBundles.contains(bundle) }
+
+  /// Page URL with query and fragment removed and secrets redacted, safe to show to a model.
+  var safePage: String {
+    guard !page.isEmpty else { return "" }
+    let redacted = SafetyEngine.redactSensitive(page)
+    if let parts = URLComponents(string: redacted) {
+      var clean = URLComponents()
+      clean.scheme = parts.scheme
+      clean.host = parts.host
+      clean.port = parts.port
+      clean.path = parts.path
+      return String((clean.string ?? "").prefix(120))
+    }
+    return String(redacted.prefix(120))
+  }
+
+  /// Toolbar / web area button that only appears (or is labelled as such) while loading.
+  static func isLoadingButton(_ node: Node) -> Bool {
+    guard node.role == "AXButton", !node.web else { return false }
+    let text = [node.label, node.title, node.description].joined(separator: " ")
+    let id = node.identifier.lowercased()
+    if id.contains("reload") || id.contains("stop") {
+      return text.range(of: #"停止|stop"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+    return text.range(of: #"停止加载|停止载入|stop loading"#, options: [.regularExpression, .caseInsensitive])
+      != nil
+  }
   static let clickableRoles: Set<String> = [
     "AXButton", "AXLink", "AXCheckBox", "AXMenuButton", "AXPopUpButton", "AXRadioButton",
     "AXTabButton", "AXMenuItem", "AXRow", "AXCell",
@@ -56,7 +101,7 @@ struct SceneState {
     let pool = nodes.filter {
       (!field || $0.field)
         && (!button || Self.clickableRoles.contains($0.role))
-        && (!browser || $0.web)
+        && (!(field || button) || $0.visible)
     }
     // IDs are case-sensitive. Explicit role and ID selectors must never degrade to substring matching.
     let knownSelectors: Set<String> = [
@@ -83,16 +128,31 @@ struct SceneState {
         if node.identifier == term { return 90 }
         if term == "焦点" { return node.focus ? 80 : 0 }
         if term == "正文" { return node.role == "AXTextArea" ? 80 : 0 }
-        if term == "搜索框" || term == "输入框" {
+        let alias = term.lowercased()
+        if browser
+          && ["地址栏", "网址栏", "地址", "网址", "address bar", "address", "url bar", "url"]
+            .contains(alias)
+        {
+          return node.field && SafetyEngine.addressBar(node, in: self) ? 96 : 0
+        }
+        if ["搜索框", "网页搜索框", "页面搜索框", "搜索栏", "search", "search box", "search field"]
+          .contains(alias)
+        {
           guard node.field else { return 0 }
-          if term == "搜索框"
-            && (node.role == "AXSearchField"
-              || [node.label, node.description, node.placeholder].contains(where: {
-                $0.range(of: "搜索|search|查询", options: [.regularExpression, .caseInsensitive]) != nil
-              }))
+          if browser && !node.web { return 0 }
+          let hints = [node.label, node.description, node.placeholder, node.title]
+            .joined(separator: " ")
+          if node.role == "AXSearchField"
+            || hints.range(of: "搜索|search|查询", options: [.regularExpression, .caseInsensitive])
+              != nil
           {
-            return 80
+            return 85
           }
+          return 0
+        }
+        if ["输入框", "文本输入框", "text field", "textfield", "input"].contains(alias) {
+          guard node.field else { return 0 }
+          if browser && !node.web { return 0 }
           return 20
         }
       } else if selector != node.role {
@@ -117,27 +177,54 @@ struct SceneState {
       }
       if score == best && !matches.contains(where: { $0.ref == node.ref }) { matches.append(node) }
     }
-    guard let found = matches.first else { throw Failure("未找到目标元素") }
+    guard let found = matches.first else { throw LocatorError.missing }
     guard matches.count == 1 else {
-      throw Failure("多个同名控件，请用 AXDOMIdentifier、AXIdentifier 或 AX角色:名称 指定目标")
+      throw LocatorError.ambiguous
     }
-    if (field || button) && !found.enabled { throw Failure("目标控件已禁用") }
+    if (field || button) && !found.enabled { throw LocatorError.disabled }
     return found
   }
-  var observation: String {
-    let controls = nodes.filter { !browser || $0.web }.sorted {
-      ($0.field ? 0 : 1) < ($1.field ? 0 : 1)
+  /// Field value hint, redacted when it looks sensitive. Empty fields add nothing.
+  private func valueHint(_ node: Node) -> String {
+    guard node.field, let value = node.ref.read("AXValue") as? String, !value.isEmpty else {
+      return ""
     }
-    return
-      ([name]
-      + controls.prefix(64).map { node in
-        guard let r = node.rect else { return node.summary + node.locatorHint }
-        return node.summary + node.locatorHint
-          + " [x,y,w,h]=[\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width)),\(Int(r.height))]"
-      }).joined(separator: "\n")
+    guard !SafetyEngine.privateText(value), !SafetyEngine.credentialField(value) else {
+      return " [值: 已隐藏]"
+    }
+    let clean = value.replacingOccurrences(of: "\n", with: " ").prefix(60)
+    return " [值: \(clean)]"
+  }
+
+  var observation: String {
+    let controls = nodes.filter(\.visible).sorted {
+      func priority(_ n: Node) -> Int {
+        if n.focus { return 0 }
+        if n.field { return 1 }
+        if Self.clickableRoles.contains(n.role) { return 2 }
+        return 3
+      }
+      return priority($0) < priority($1)
+    }
+    var header = [String]()
+    if !name.isEmpty { header.append("应用: " + name) }
+    if !title.isEmpty { header.append("窗口: " + title) }
+    if browser {
+      header.append(
+        "页面: " + (safePage.isEmpty ? "未知" : safePage) + (loading ? " · 加载中" : " · 已就绪"))
+    }
+    if viewOnly { header.append("模式: 仅查看与引导（不会自动修改此应用）") }
+    let lines = controls.prefix(96).map { node -> String in
+      let area = browser ? (node.web ? "[网页] " : "[浏览器工具栏] ") : ""
+      let rectPart = node.rect.map {
+        " [x,y,w,h]=[\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width)),\(Int($0.height))]"
+      } ?? ""
+      return area + node.summary + node.locatorHint + valueHint(node) + rectPart
+    }
+    return (header + lines).joined(separator: "\n")
   }
   var digest: String {
-    let visible = nodes.filter { !browser || $0.web }
+    let visible = nodes.filter(\.visible)
     return
       ([name]
       + visible.sorted { ($0.field ? 0 : 1) < ($1.field ? 0 : 1) }.prefix(24).map { $0.summary })
@@ -207,7 +294,7 @@ final class PerceptionEngine {
     var state = SceneState(
       pid: front.processIdentifier, bundle: front.bundleIdentifier ?? "",
       name: front.localizedName ?? "")
-    guard AXIsProcessTrusted(), Apps.isControllable(state.bundle) else { return state }
+    guard AXIsProcessTrusted(), AppCatalog.isAllowed(bundle: state.bundle) else { return state }
     let app = AXUIElementCreateApplication(state.pid)
     AXUIElementSetMessagingTimeout(app, 3.0)
     defer { AXUIElementSetMessagingTimeout(app, 0) }
@@ -234,13 +321,17 @@ final class PerceptionEngine {
       let role = e.str("AXRole")
       let web = inside || role == "AXWebArea"
       if role == "AXWebArea", state.page.isEmpty {
-        state.page = (e.read("AXURL") as? URL)?.absoluteString ?? ""
+        let address = e.read("AXURL")
+        state.page = (address as? URL)?.absoluteString ?? (address as? String) ?? ""
+        if e.read("AXLoaded") as? Bool == false || e.read("AXBusy") as? Bool == true {
+          state.loading = true
+        }
       }
       if [
         "AXTextArea", "AXTextField", "AXComboBox", "AXSearchField", "AXButton", "AXLink",
         "AXCheckBox", "AXMenuButton", "AXPopUpButton", "AXRadioButton", "AXTabButton",
         "AXMenuItem", "AXRow", "AXCell", "AXStaticText",
-      ].contains(role), !state.browser || web {
+      ].contains(role) {
         let subrole = e.str("AXSubrole")
         let title = e.str("AXTitle")
         let description = e.str("AXDescription")
@@ -287,6 +378,15 @@ final class PerceptionEngine {
       }
     }
     walk(win, false, 0)
+    if state.browser {
+      // Safari keeps the previous page in AX while a new page loads; the toolbar button
+      // labelled "停止加载此页面" (identifier ReloadButton) is the reliable loading signal.
+      if state.nodes.contains(where: { SceneState.isLoadingButton($0) }) { state.loading = true }
+      if state.page.isEmpty {
+        let document = win.str("AXDocument")
+        if document.hasPrefix("http") { state.page = document }
+      }
+    }
     return state
   }
 }
@@ -323,14 +423,18 @@ struct LocalOCR: VisionAdapter {
     throw CancellationError()
   }
   static func capture(_ state: SceneState) async throws -> String {
-    guard !state.sensitive, CGPreflightScreenCaptureAccess(), let frame = state.window?.bounds
-    else { throw Failure("需录屏授权和非敏感窗口") }
-    let content = try await SCShareableContent.excludingDesktopWindows(
-      true, onScreenWindowsOnly: true)
+    guard !state.sensitive, let frame = state.window?.bounds else {
+      throw Failure("窗口包含敏感内容或无法读取")
+    }
+    let content: SCShareableContent
+    do {
+      content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+    } catch {
+      throw Failure(PermissionCenter.screenCaptureFailureText())
+    }
     guard
-      let win = content.windows.first(where: {
-        $0.owningApplication?.processID == state.pid && $0.frame.equalTo(frame)
-      }), NSWorkspace.shared.frontmostApplication?.processIdentifier == state.pid
+      let win = LocalOCR.window(in: content, pid: state.pid, bounds: frame),
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == state.pid
     else { throw Failure("窗口已改变") }
     try Task.checkCancellation()
     let config = SCStreamConfiguration()
@@ -343,39 +447,75 @@ struct LocalOCR: VisionAdapter {
     return "本机 OCR · \(lines.count) 行 · " + lines.prefix(4).joined(separator: " ").prefix(120)
   }
 
-  static func captureWindowJPEG(
-    _ state: SceneState, maxEdge: Int = 1280, quality: CGFloat = 0.65
-  ) async -> String? {
-    guard !state.sensitive, CGPreflightScreenCaptureAccess(), let frame = state.window?.bounds,
-      !frame.isEmpty
-    else { return nil }
-    do {
-      let content = try await SCShareableContent.excludingDesktopWindows(
-        true, onScreenWindowsOnly: true)
-      guard
-        let win = content.windows.first(where: {
-          $0.owningApplication?.processID == state.pid && $0.frame.equalTo(frame)
-        }), NSWorkspace.shared.frontmostApplication?.processIdentifier == state.pid
-      else { return nil }
-      try Task.checkCancellation()
-      let scale = min(1.0, Double(maxEdge) / max(frame.width, frame.height))
-      let config = SCStreamConfiguration()
-      config.width = max(1, Int((frame.width * scale).rounded()))
-      config.height = max(1, Int((frame.height * scale).rounded()))
-      let image = try await SCScreenshotManager.captureImage(
-        contentFilter: SCContentFilter(desktopIndependentWindow: win), configuration: config)
-      try Task.checkCancellation()
-      let data = NSMutableData()
-      guard
-        let dest = CGImageDestinationCreateWithData(
-          data, UTType.jpeg.identifier as CFString, 1, nil)
-      else { return nil }
-      CGImageDestinationAddImage(
-        dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-      guard CGImageDestinationFinalize(dest) else { return nil }
-      return "data:image/jpeg;base64," + (data as Data).base64EncodedString()
-    } catch {
-      return nil
+  /// Finds the shareable window whose frame matches the Accessibility window bounds.
+  /// Exact equality is preferred; small title-bar/shadow differences are tolerated when
+  /// exactly one same-size window matches.
+  private static func window(in content: SCShareableContent, pid: pid_t, bounds: CGRect)
+    -> SCWindow?
+  {
+    let candidates = content.windows.filter {
+      $0.owningApplication?.processID == pid && $0.frame.intersects(bounds)
     }
+    let exact = candidates.filter {
+      abs($0.frame.minX - bounds.minX) < 1 && abs($0.frame.minY - bounds.minY) < 1
+        && abs($0.frame.width - bounds.width) < 1 && abs($0.frame.height - bounds.height) < 1
+    }
+    if exact.count == 1 { return exact[0] }
+    let similar = candidates.filter {
+      abs($0.frame.minX - bounds.minX) < 8 && abs($0.frame.minY - bounds.minY) < 28
+        && abs($0.frame.width - bounds.width) < 12 && abs($0.frame.height - bounds.height) < 36
+    }.sorted { $0.frame.width * $0.frame.height > $1.frame.width * $1.frame.height }
+    return similar.count == 1 ? similar[0] : nil
+  }
+
+  static func frame(_ state: SceneState, maxEdge: Int = 1280) async throws -> WindowFrame {
+    guard !state.sensitive, let bounds = state.window?.bounds, !bounds.isEmpty else {
+      throw Failure("无法安全读取当前窗口")
+    }
+    let content: SCShareableContent
+    do {
+      content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+    } catch {
+      throw Failure(PermissionCenter.screenCaptureFailureText())
+    }
+    guard let window = LocalOCR.window(in: content, pid: state.pid, bounds: bounds) else {
+      throw Failure("无法唯一确定截图窗口，请检查窗口是否重叠或已移动")
+    }
+    let actions = ActionEngine(perception: PerceptionEngine())
+    try await actions.front(state)
+    let scale = min(1.0, Double(maxEdge) / max(bounds.width, bounds.height))
+    let config = SCStreamConfiguration()
+    config.ignoreShadowsSingleWindow = true
+    config.width = max(1, Int((bounds.width * scale).rounded()))
+    config.height = max(1, Int((bounds.height * scale).rounded()))
+    let image = try await SCScreenshotManager.captureImage(
+      contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: config)
+    try await actions.front(state)
+    guard state.window?.bounds == bounds else { throw Failure("截图时窗口已移动") }
+    return WindowFrame(image: image, bounds: bounds, id: window.windowID)
+  }
+}
+
+struct WindowFrame {
+  let image: CGImage
+  let bounds: CGRect
+  let id: CGWindowID
+
+  func jpeg() throws -> String {
+    let data = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(
+      data, UTType.jpeg.identifier as CFString, 1, nil)
+    else { throw Failure("无法创建截图") }
+    CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+    guard CGImageDestinationFinalize(dest) else { throw Failure("截图压缩失败") }
+    return "data:image/jpeg;base64," + (data as Data).base64EncodedString()
+  }
+
+  func unchanged(from previous: WindowFrame) -> Bool {
+    guard id == previous.id, bounds == previous.bounds, image.width == previous.image.width,
+      image.height == previous.image.height else { return false }
+    let gate = FrameGate()
+    guard gate.feed(image: previous.image) != nil else { return false }
+    return gate.feed(image: image) == nil
   }
 }

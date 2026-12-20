@@ -3,6 +3,44 @@
 
 import Cocoa
 
+/// Kind of real (non-synthetic) user input observed by InputArbiter.
+enum InputActivityKind: String, Sendable {
+  case pointer, keyboard, click, scroll
+}
+
+/// Thread-safe snapshot of real user activity. The monotonic sequence changes only for
+/// keyboard, click and scroll events, matching InputArbiter's existing takeover behaviour;
+/// pointerAt is updated separately for quiet-period calculations.
+struct UserActivitySnapshot: Equatable, Sendable {
+  var sequence = 0
+  var pointerAt: TimeInterval?
+  var keyboardAt: TimeInterval?
+  var clickAt: TimeInterval?
+  var scrollAt: TimeInterval?
+
+  var latestAt: TimeInterval? {
+    [pointerAt, keyboardAt, clickAt, scrollAt].compactMap { $0 }.max()
+  }
+
+  func lastActivity(_ kind: InputActivityKind) -> TimeInterval? {
+    switch kind {
+    case .pointer: return [pointerAt, clickAt, scrollAt].compactMap { $0 }.max()
+    case .keyboard: return keyboardAt
+    case .click: return clickAt
+    case .scroll: return scrollAt
+    }
+  }
+
+  mutating func stamp(_ kind: InputActivityKind, at time: TimeInterval) {
+    switch kind {
+    case .pointer: pointerAt = time
+    case .keyboard: keyboardAt = time
+    case .click: clickAt = time
+    case .scroll: scrollAt = time
+    }
+  }
+}
+
 /// Observes activity, never swallows input or records typed text.
 /// Install on the main actor. Keep the tap alive after an interrupt for double Esc.
 @MainActor final class InputArbiter {
@@ -12,6 +50,40 @@ import Cocoa
   /// When false (default), physical mouse/keyboard activity does not interrupt the agent;
   /// only Esc×2 triggers emergency kill.
   var interruptOnUserInput = false
+  /// Optional filter consulted on the main actor before physical activity is allowed to
+  /// interrupt. Returning true ignores the event for interruption (for example HUD clicks,
+  /// registered shortcuts, pointer movement or own-window interaction).
+  var ignoreForInterrupt: ((CGEvent) -> Bool)?
+
+  // Monotonic counter of real (non-synthetic) user input. Used by Guide mode to wait for
+  // the user's action without repeatedly asking the model. Never affects interruption.
+  nonisolated private static let activityLock = NSLock()
+  nonisolated(unsafe) private static var activity = UserActivitySnapshot()
+  nonisolated static func userActivityCount() -> Int {
+    activityLock.lock()
+    defer { activityLock.unlock() }
+    return activity.sequence
+  }
+  /// Snapshot used by InputPacingGate and local command execution to pace actions and
+  /// detect physical takeover without reading any typed text.
+  nonisolated static func userActivitySnapshot() -> UserActivitySnapshot {
+    activityLock.lock()
+    defer { activityLock.unlock() }
+    return activity
+  }
+  nonisolated private static func noteUserActivity(_ kind: InputActivityKind) {
+    let now = ProcessInfo.processInfo.systemUptime
+    activityLock.lock()
+    activity.sequence &+= 1
+    activity.stamp(kind, at: now)
+    activityLock.unlock()
+  }
+  nonisolated private static func notePointerActivity() {
+    let now = ProcessInfo.processInfo.systemUptime
+    activityLock.lock()
+    activity.stamp(.pointer, at: now)
+    activityLock.unlock()
+  }
   private var tap: CFMachPort?
   private var source: CFRunLoopSource?
   private var interrupt: () -> Void = {}
@@ -87,6 +159,24 @@ import Cocoa
       if type == .mouseMoved { anchor = event.location }
       return
     }
+    // Pointer movement does not raise the takeover sequence, but it does reset the pointer
+    // quiet period even when a host filter ignores mouseMoved for interruption purposes.
+    if type == .mouseMoved {
+      let point = event.location
+      if let anchor, hypot(point.x - anchor.x, point.y - anchor.y) <= movementTolerance {
+        // Below tolerance: no activity to record.
+      } else {
+        Self.notePointerActivity()
+      }
+    }
+    if ignoreForInterrupt?(event) == true { return }
+    if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
+      Self.noteUserActivity(.click)
+    } else if type == .scrollWheel {
+      Self.noteUserActivity(.scroll)
+    } else if type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+      Self.noteUserActivity(.keyboard)
+    }
     switch type {
     case .flagsChanged:
       let flags = event.flags.intersection(Self.modifiers)
@@ -96,6 +186,7 @@ import Cocoa
       let point = event.location
       if let anchor, hypot(point.x - anchor.x, point.y - anchor.y) <= movementTolerance { return }
       anchor = point
+      Self.notePointerActivity()
     case .keyDown:
       guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return }
       if event.getIntegerValueField(.keyboardEventKeycode) == 53 {

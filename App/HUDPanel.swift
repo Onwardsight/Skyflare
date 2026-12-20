@@ -7,20 +7,27 @@ import SwiftUI
 /// Retain the panel in the host. The host owns execution and publishes task state here.
 @MainActor final class HUDViewModel: ObservableObject {
   @Published var input = ""
+  @Published var phase: ComposerPhase = .idle
   @Published var listening = false
   var voice: () -> Void = {}
   var clear: () -> Void = {}
   var dismiss: () -> Void = {}
   @Published var mode: RunMode = .drive
   @Published var running = false
+  @Published var paused = false
   @Published var status = "就绪"
   @Published var logs: [String] = []
   @Published var manualAnnotate = false
   @Published var logsExpanded = false
   @Published var expandedWidth = false
+  /// Compact mid-task requirement entry shown while a task is running.
+  @Published var adding = false
+  @Published var addition = ""
   var onInputChange: (String) -> Void = { _ in }
   var onRun: (String, RunMode) -> Void = { _, _ in }
   var onStop: () -> Void = {}
+  var onTogglePause: () -> Void = {}
+  var onAddRequirement: (String) -> Bool = { _ in false }
   var onSettings: () -> Void = {}
   var onManualAnnotate: (Bool) -> Void = { _ in }
   var onModeChange: (RunMode) -> Void = { _ in }
@@ -62,17 +69,30 @@ import SwiftUI
     viewModel.voice = actions.toggleVoice
     viewModel.clear = actions.clearMarks
     viewModel.onStop = actions.stop
+    viewModel.onTogglePause = actions.togglePause
+    viewModel.onAddRequirement = actions.addRequirement
     viewModel.onSettings = actions.openSettings
   }
   func update(_ state: HUDStateSnapshot) {
     let vm = viewModel
     if vm.input != state.input { vm.input = state.input }
+    let phase = ComposerPhase.resolve(state)
+    if vm.phase != phase {
+      vm.phase = phase
+      NSApp.dockTile.badgeLabel = state.running
+        ? (state.awaitingApproval ? "?" : state.paused ? "Ⅱ" : "•") : nil
+    }
     vm.listening = state.listening
     vm.running = state.running
+    vm.paused = state.paused
     vm.status = state.listening ? "正在聆听" : state.status
     vm.logs = Array(state.logs.suffix(60))
     vm.mode = state.mode
     vm.manualAnnotate = state.manualAnnotate
+    if !state.running {
+      vm.adding = false
+      vm.addition = ""
+    }
   }
   private var anchor: CGPoint?
   private var positioned: Bool { anchor != nil }
@@ -140,13 +160,17 @@ import SwiftUI
     }
   }
   func show() {
+    guard !isVisible else { return }
+    alphaValue = 1
     resize(preferred)
+    if HUDMinimizeAnimator.shared.animateRestore(to: self) { return }
     orderFrontRegardless()
   }
   func hide() {
     viewModel.setManual(false)
     if viewModel.listening { viewModel.voice() }
     makeFirstResponder(nil)
+    if HUDMinimizeAnimator.shared.animateMinimize(from: self) { return }
     orderOut(nil)
   }
   func toggle() { if isVisible { hide() } else { show() } }
@@ -205,7 +229,7 @@ private struct HUDGrip: NSViewRepresentable {
   }
   func updateNSView(_ v: Grip, context: Context) {}
 }
-private struct Frost: ViewModifier {
+struct Frost: ViewModifier {
   @Environment(\.accessibilityReduceTransparency) private var opaque
   @Environment(\.colorScheme) private var scheme
   var radius: CGFloat
@@ -232,18 +256,20 @@ private struct Frost: ViewModifier {
   }
 }
 
-private struct Bloom: Shape {
-  func path(in rect: CGRect) -> Path {
-    var path = Path()
-    for i in 0...120 {
-      let angle = Double(i) * .pi / 60
-      let wave = cos(6 * angle - 0.9)
-      let r = (0.47 + 0.04 * wave - 0.011 * wave * wave) * rect.width
-      let point = CGPoint(x: rect.midX + r * cos(angle), y: rect.midY + r * sin(angle))
-      if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
-    }
-    path.closeSubpath()
-    return path
+private struct ThinkingDots: View {
+  @Environment(\.accessibilityReduceMotion) private var reduced
+  var body: some View {
+    TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduced)) { tick in
+      Canvas { ctx, _ in
+        let time = tick.date.timeIntervalSinceReferenceDate * 5
+        for i in 0..<9 {
+          let col = Double(i % 3), row = Double(i / 3)
+          let wave = reduced ? 1 : 0.62 + 0.38 * cos(time - col * 1.1 - row * 0.6)
+          let dot = CGRect(x: 1 + col * 4, y: 1 + row * 4, width: 2.6, height: 2.6)
+          ctx.fill(Path(ellipseIn: dot), with: .color(.primary.opacity(wave)))
+        }
+      }
+    }.frame(width: 12, height: 12).accessibilityHidden(true)
   }
 }
 
@@ -252,72 +278,105 @@ private struct Beacon: View {
   var body: some View {
     TimelineView(.animation(minimumInterval: 1 / 24, paused: still)) { time in
       let phase = still ? 0 : sin(time.date.timeIntervalSinceReferenceDate * 3)
-      ZStack {
-        ZStack {
-          Bloom().fill(.white)
-          Bloom().fill(
-            LinearGradient(
-              colors: [
-                Color(red: 0.61, green: 0.96, blue: 1), Color(red: 0.19, green: 0.54, blue: 1),
-              ], startPoint: .top, endPoint: .bottom)
-          )
-          .padding(2).blur(radius: 2)
-          Circle().fill(.cyan.opacity(0.75)).padding(9).blur(radius: 4)
-          Bloom().stroke(.white.opacity(0.9), lineWidth: 1)
-        }.rotationEffect(.degrees(phase * 5))
-        Path { p in
-          p.move(to: CGPoint(x: 4, y: 0))
-          p.addQuadCurve(to: CGPoint(x: 17, y: 5), control: CGPoint(x: 11, y: 2))
-          p.addQuadCurve(to: CGPoint(x: 16, y: 11), control: CGPoint(x: 21, y: 9))
-          p.addQuadCurve(to: CGPoint(x: 11, y: 16), control: CGPoint(x: 12, y: 11))
-          p.addQuadCurve(to: CGPoint(x: 5, y: 16), control: CGPoint(x: 8, y: 21))
-          p.addLine(to: CGPoint(x: 0, y: 4))
-          p.addQuadCurve(to: CGPoint(x: 4, y: 0), control: CGPoint(x: -1, y: -1))
-        }.frame(width: 18, height: 18)
-          .foregroundStyle(Color(red: 0, green: 0.21, blue: 0.40).opacity(0.78 + phase * 0.21))
-      }.frame(width: 55, height: 55).scaleEffect(1 + phase * 0.027)
+      Image("HUDLogo")
+        .renderingMode(.original)
+        .resizable()
+        .interpolation(.high)
+        .scaledToFit()
+        // The transparent margin surrounds the glass edge on all four sides.
+        .frame(width: 65, height: 65)
+        .frame(width: 55, height: 55)
+        .rotationEffect(.degrees(phase * 5))
+        .scaleEffect(1 + phase * 0.027)
     }.accessibilityHidden(true)
   }
 }
 
-private struct HUDContent: View {
+struct HUDContent: View {
   @ObservedObject var model: HUDViewModel
   let resize: (CGSize) -> Void
+  var rehearsal = false
   @Environment(\.accessibilityReduceMotion) var still
   @FocusState private var focused: Bool
   @State private var hovering = false
   @State private var tools = false
   @State private var notice = ""
   private var empty: Bool { model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-  private var animation: Animation? { still ? nil : .smooth(duration: 0.24) }
+  private var animation: Animation? { still ? nil : SkyMotion.settle }
   private var status: String {
-    if model.status == "执行中" { return "Working" }
+    if model.phase == .awaitingApproval { return "等待确认" }
+    if model.paused { return "已暂停" }
+    if model.status == "执行中" { return "正在执行" }
     return model.status
+  }
+  private func submitAddition() {
+    let text = model.addition.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return }
+    if model.onAddRequirement(text) {
+      model.addition = ""
+      model.adding = false
+    }
   }
   var body: some View {
     VStack(spacing: 5) {
       if model.running {
         VStack(spacing: -6) {
           Beacon().overlay(HUDGrip()).zIndex(1)
-          HStack(spacing: 6) {
-            Button {
-              model.logsExpanded.toggle()
-            } label: {
-              Text(status).font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                .frame(
-                  width: min(
-                    210,
-                    ceil(
-                      (status as NSString).size(withAttributes: [
-                        .font: NSFont.systemFont(ofSize: 11, weight: .semibold)
-                      ]).width) + 2))
-            }.help("查看任务记录")
-            Button(action: model.onStop) {
-              Image(systemName: "stop.fill").font(.system(size: 7)).foregroundStyle(.background)
-                .frame(width: 17, height: 17).background(.primary, in: Circle())
-            }.help("停止任务 ⇧⌘Esc").accessibilityLabel("停止")
-          }.padding(.leading, 11).padding(.trailing, 6).frame(height: 29)
-            .modifier(Frost(radius: 15))
+          if model.adding {
+            HStack(spacing: 6) {
+              TextField("向当前任务追加要求…", text: $model.addition)
+                .textFieldStyle(.plain).font(.system(size: 12))
+                .frame(width: 220).onSubmit { submitAddition() }
+                .accessibilityLabel("追加要求内容")
+              Button(action: submitAddition) {
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 16))
+              }
+              .disabled(model.addition.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+              .help("追加到当前任务").accessibilityLabel("提交追加要求")
+              Button {
+                model.adding = false
+                model.addition = ""
+              } label: {
+                Image(systemName: "xmark.circle").font(.system(size: 13)).foregroundStyle(.secondary)
+              }.help("取消追加").accessibilityLabel("取消追加")
+              Button(action: model.onStop) {
+                Image(systemName: "stop.circle.fill").font(.system(size: 17))
+              }.accessibilityLabel("停止").help("停止任务")
+            }.padding(.horizontal, 12).frame(height: 32).modifier(Frost(radius: 16))
+          } else {
+            HStack(spacing: 6) {
+              if model.phase == .thinking && !model.paused { ThinkingDots() }
+              Button {
+                model.logsExpanded.toggle()
+              } label: {
+                Text(status).contentTransition(.opacity).font(SkyMotion.reading(12).weight(.medium)).lineLimit(1)
+                  .frame(
+                    width: min(
+                      190,
+                      ceil(
+                        (status as NSString).size(withAttributes: [
+                          .font: NSFont.systemFont(ofSize: 12, weight: .semibold)
+                        ]).width) + 10))
+              }.help("查看任务记录")
+              Button(action: model.onTogglePause) {
+                Image(systemName: model.paused ? "play.fill" : "pause.fill")
+                  .font(.system(size: 9, weight: .semibold)).frame(width: 21, height: 22)
+                  .contentShape(Rectangle())
+              }.help(model.paused ? "继续任务" : "暂停任务").accessibilityLabel(
+                model.paused ? "继续任务" : "暂停任务")
+              Button {
+                model.adding = true
+              } label: {
+                Image(systemName: "plus.bubble").font(.system(size: 11)).frame(width: 21, height: 22)
+                  .contentShape(Rectangle())
+              }.help("向当前任务追加要求").accessibilityLabel("向当前任务追加要求")
+              Button(action: model.onStop) {
+                Image(systemName: "stop.fill").font(.system(size: 7)).foregroundStyle(.background)
+                  .frame(width: 17, height: 17).background(.primary, in: Circle())
+              }.help("停止任务 ⇧⌘Esc").accessibilityLabel("停止")
+            }.padding(.leading, 11).padding(.trailing, 6).frame(height: 29)
+              .modifier(Frost(radius: 15))
+          }
         }.transition(.scale(scale: 0.82, anchor: .top).combined(with: .opacity))
       } else {
         editor.transition(.scale(scale: 0.72, anchor: .top).combined(with: .opacity))
@@ -340,6 +399,12 @@ private struct HUDContent: View {
       }
       .animation(animation, value: model.running)
       .animation(animation, value: tools)
+      .animation(animation, value: model.expandedWidth)
+      .animation(animation, value: model.input.count)
+      .animation(animation, value: model.logsExpanded)
+      .animation(animation, value: model.adding)
+      .animation(animation, value: model.phase)
+      .animation(still ? nil : SkyMotion.fade, value: notice)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       .onChange(of: model.running) { _, running in
         if running {
@@ -358,8 +423,11 @@ private struct HUDContent: View {
   }
   private var editor: some View {
     HStack(spacing: 4) {
+      if rehearsal {
+        Text(model.input).font(SkyMotion.reading(14)).frame(maxWidth: .infinity, alignment: .leading)
+      } else {
       TextField(
-        "Control computer",
+        "想让 Skyflare 做什么？",
         text: Binding(
           get: { model.input },
           set: {
@@ -386,11 +454,19 @@ private struct HUDContent: View {
         }.help("模式、批注、记录与设置").accessibilityLabel("更多工具")
       }
       Button(action: model.voice) {
-        Image(systemName: model.listening ? "stop.circle.fill" : "mic")
+        Group {
+          if !model.listening, let mic = OnboardingMedia.image("composer-mic") {
+            Image(nsImage: mic).renderingMode(.template).resizable().scaledToFit()
+              .frame(width: 18, height: 18)
+          } else {
+            Image(systemName: model.listening ? "stop.circle.fill" : "mic")
+          }
+        }
           .font(.system(size: 15)).foregroundStyle(model.listening ? Color.red : Color.secondary)
           .frame(width: 24, height: 26).contentShape(Rectangle())
       }.accessibilityLabel(model.listening ? "停止听写" : "语音输入").help(
         model.listening ? "停止听写" : "语音输入")
+      }
       if !empty {
         Button(action: model.submit) {
           Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
@@ -399,20 +475,26 @@ private struct HUDContent: View {
         }.keyboardShortcut(.return, modifiers: .command).help("执行 ⌘↩").accessibilityLabel("执行")
       }
     }.padding(.leading, 16).padding(.trailing, empty ? 8 : 7).padding(.vertical, 7)
-      .frame(width: model.expandedWidth ? 680 : 520).frame(minHeight: 44)
+      .frame(width: model.expandedWidth ? 680 : min(620, 374 + CGFloat(model.input.count) * 5)).frame(minHeight: 44)
       .modifier(Frost(radius: 19))
       .overlay {
         RoundedRectangle(cornerRadius: 19).stroke(
-          Color(red: 0.47, green: 0.64, blue: 0.98), lineWidth: focused ? 2 : 0
+          Color(nsColor: SkyMotion.lime), lineWidth: focused ? 2 : 0
         )
         .allowsHitTesting(false)
       }
       .overlay(alignment: .leading) { HUDGrip().frame(width: 14, height: 22) }
       .overlay(alignment: .topLeading) {
-        if focused || hovering {
+        if !rehearsal && (focused || hovering) {
           Button(action: model.dismiss) {
-            Image(systemName: "xmark").font(.system(size: 10, weight: .medium))
-              .foregroundStyle(.secondary).frame(width: 20, height: 20)
+            Group {
+              if let dismiss = OnboardingMedia.image("composer-dismiss") {
+                Image(nsImage: dismiss).renderingMode(.template).resizable().scaledToFit()
+              } else {
+                Image(systemName: "xmark").font(.system(size: 10, weight: .medium))
+              }
+            }
+            .foregroundStyle(.secondary).frame(width: 20, height: 20)
           }.modifier(Frost(radius: 10)).offset(x: -5, y: -5).accessibilityLabel("隐藏悬浮窗")
         }
       }
@@ -430,9 +512,9 @@ private struct HUDContent: View {
             model.onModeChange($0)
           })
       ) {
-        Text("Drive").tag(RunMode.drive)
-        Text("Guide").tag(RunMode.guide)
-        Text("Dry-run").tag(RunMode.dryRun)
+        Text("执行").tag(RunMode.drive)
+        Text("引导").tag(RunMode.guide)
+        Text("预演").tag(RunMode.dryRun)
       }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width: 174)
       Button {
         model.setManual(!model.manualAnnotate)
@@ -440,7 +522,7 @@ private struct HUDContent: View {
         Image(systemName: model.manualAnnotate ? "checkmark.circle.fill" : "pencil.tip")
           .foregroundStyle(model.manualAnnotate ? Color.accentColor : .primary)
       }.accessibilityLabel(model.manualAnnotate ? "结束批注" : "手动批注").help(
-        model.manualAnnotate ? "结束批注" : "手动批注")
+        model.manualAnnotate ? "结束批注" : "手动批注 · 左键水墨，右键擦除")
       Button(action: model.clear) { Image(systemName: "eraser") }.help("清除标记").accessibilityLabel(
         "清除标记")
       Button {
@@ -477,6 +559,6 @@ private struct HUDContent: View {
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.defaultScrollAnchor(.bottom).frame(height: 100)
-    }.font(.callout).padding(12).frame(width: model.expandedWidth ? 680 : 520).modifier(Frost(radius: 18))
+    }.font(.callout).padding(12).frame(width: model.expandedWidth ? 680 : min(620, 374 + CGFloat(model.input.count) * 5)).modifier(Frost(radius: 18))
   }
 }

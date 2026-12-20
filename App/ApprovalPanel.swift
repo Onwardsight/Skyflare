@@ -103,7 +103,7 @@ private struct ApprovalCardView: View {
         Label("确认这一步操作", systemImage: "hand.tap")
           .font(.headline)
         Spacer()
-        Text("\(model.remaining)s 后跳过")
+        Text("\(model.remaining) 秒后跳过")
           .font(.caption.monospacedDigit())
           .foregroundStyle(.secondary)
       }

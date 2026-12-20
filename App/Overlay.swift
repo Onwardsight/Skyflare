@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import Cocoa
+import SwiftUI
 
-private let glacier = NSColor(srgbRed: 0.12, green: 0.49, blue: 0.98, alpha: 1)
+private let glacier = SkyMotion.lime
 private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.94)
 
 /// Coordinates are global Quartz points, origin at the primary display's upper-left.
@@ -12,11 +13,16 @@ private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.
   private var canvases: [CanvasView] { panels.compactMap { $0.contentView as? CanvasView } }
   private var expiry = [UUID: Task<Void, Never>]()
   private var fade: Task<Void, Never>?
+  private let frames = SkyFrames()
+  private var followers = [UUID: AnnotationAnchor]()
   private var cursor: CGPoint?
+  private var motion: CursorMotion?
+  private var pendingFinish: (() -> Void)?
   var compactStatus = false
+  /// Behavior preferences (pointer animation on/off and speed). Optional for standalone use.
+  var preferences: AgentPreferences?
   private var running = false
   private(set) var manualAnnotate = false
-  private var generation = UUID()
   private var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
   private func install() {
@@ -44,7 +50,10 @@ private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.
       view.bottomInset = screen.visibleFrame.minY - frame.minY
       view.manual = manualAnnotate
       view.onStroke = { [weak self] points in
-        self?.drawInk(points: points, color: glacier, stroke: 4, seconds: 18)
+        self?.drawInk(points: points, color: glacier, stroke: 5, seconds: 18)
+      }
+      view.onErase = { [weak self] points in
+        for point in points { self?.erase(at: point) }
       }
       panel.contentView = view
       panels.append(panel)
@@ -60,11 +69,18 @@ private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.
     if let screen = canvases.first(where: { $0.primary }) ?? canvases.first {
       let point = CGPoint(x: screen.globalBounds.midX, y: screen.globalBounds.midY)
       cursor = point
-      screen.position(point, tool: .move_mouse, arrived: false)
+      motion = CursorMotion(at: point)
+      screen.position(
+        CursorMotionFrame(
+          position: point, velocity: .zero, acceleration: .zero, gesture: .pointing,
+          inFlight: false, target: point),
+        tool: .move_mouse, arrived: false, still: true)
     }
   }
   func reset() {
-    generation = UUID()
+    frames.stop()
+    pendingFinish = nil
+    motion = nil
     running = false
     manualAnnotate = false
     fade?.cancel()
@@ -85,17 +101,29 @@ private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.
       reset()
       return
     }
-    for view in canvases { view.pointer.isHidden = true }
     fade?.cancel()
-    fade = Task { [weak self] in
-      do { try await pause(2300) } catch { return }
+    let finish: () -> Void = { [weak self] in
       guard let self else { return }
-      for view in self.canvases {
-        view.banner?.removeFromSuperview()
-        view.banner = nil
+      self.frames.stop()
+      for view in self.canvases { view.pointer.isHidden = true; view.fadeInkTrail() }
+      self.fade = Task { [weak self] in
+        do { try await pause(2300) } catch { return }
+        guard let self else { return }
+        for view in self.canvases {
+          view.banner?.removeFromSuperview()
+          view.banner = nil
+        }
+        self.running = false
+        self.retireIfIdle()
       }
-      self.running = false
-      self.retireIfIdle()
+    }
+    // A task can finish before the cursor's short visual flight ends. Let the current flight
+    // settle (at most its remaining ~0.5 s) before hiding the pointer; stop/cancel still
+    // clears immediately through reset().
+    if motion?.inFlight == true && frames.isActive {
+      pendingFinish = finish
+    } else {
+      finish()
     }
   }
   func setManualAnnotate(_ enabled: Bool) {
@@ -105,7 +133,11 @@ private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.
       panel.ignoresMouseEvents = !enabled
       if let canvas = panel.contentView as? CanvasView {
         canvas.manual = enabled
-        if !enabled { canvas.finishStroke() }
+        if enabled {
+          canvas.clearInkTrail()
+        } else {
+          canvas.finishStroke()
+        }
         panel.invalidateCursorRects(for: canvas)
       }
     }
@@ -114,7 +146,34 @@ private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.
   private func clearMarks() {
     expiry.values.forEach { $0.cancel() }
     expiry.removeAll()
-    for canvas in canvases { canvas.removeAllMarks() }
+    followers.removeAll()
+    for canvas in canvases {
+      canvas.removeAllMarks()
+      canvas.clearInkTrail()
+    }
+  }
+  /// Erases every mark under a global point (manual right-drag eraser).
+  private func erase(at globalPoint: CGPoint) {
+    var removed = Set<UUID>()
+    for canvas in canvases where canvas.globalBounds.contains(globalPoint) {
+      let local = CGPoint(x: globalPoint.x - canvas.offset.x, y: globalPoint.y - canvas.offset.y)
+      for (id, mark) in canvas.marks {
+        // Views may start at a non-zero frame origin (clip region); drawing bounds are local
+        // to the mark view, so translate the canvas point into the mark's own coordinates.
+        let pointInMark = CGPoint(x: local.x - mark.frame.minX, y: local.y - mark.frame.minY)
+        if mark.contains(localPoint: pointInMark) { removed.insert(id) }
+      }
+    }
+    guard !removed.isEmpty else { return }
+    for id in removed { removeMark(id) }
+    retireIfIdle()
+  }
+  /// Removes one annotation (manual right-click erase, expiry, or its window going away).
+  private func removeMark(_ id: UUID) {
+    followers[id] = nil
+    expiry[id]?.cancel()
+    expiry[id] = nil
+    for canvas in canvases { canvas.marks.removeValue(forKey: id)?.removeFromSuperview() }
   }
   private func expire(_ id: UUID, after seconds: TimeInterval) {
     let fadeMS = reduced ? 0 : 350
@@ -132,6 +191,7 @@ private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.
       } catch { return }
       guard let self else { return }
       for canvas in self.canvases { canvas.marks.removeValue(forKey: id)?.removeFromSuperview() }
+      self.followers[id] = nil
       self.expiry[id] = nil
       self.retireIfIdle()
     }
@@ -142,8 +202,8 @@ private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.
     else { return }
     install()
     let id = UUID()
-    let path = InkPath.make(points)
     let width = min(32, max(1, stroke))
+    let path = InkRibbon.outline(for: points, baseWidth: width, profile: .pen)
     let area = path.boundingBoxOfPath.insetBy(dx: -width - 14, dy: -width - 14)
     for canvas in canvases where canvas.globalBounds.intersects(area) {
       let clip = canvas.globalBounds.intersection(area)
@@ -151,6 +211,7 @@ private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.
       var shift = CGAffineTransform(translationX: -clip.minX, y: -clip.minY)
       let mark = Drawing(frame: frame)
       mark.ink = path.copy(using: &shift)
+      mark.inkIsFilled = true
       mark.color = color
       mark.stroke = width
       canvas.add(mark, id: id)
@@ -167,8 +228,9 @@ private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.
         canvas.pointer.needsDisplay = true
         if canvas.primary && !compactStatus { canvas.status(title, body) }
       }
+    case .guide: break
     case .clear: clearMarks()
-    case .mark(let c):
+    case .mark(let c, let window):
       guard let x = Int(c["x"]), let y = Int(c["y"]), let w = Int(c["width"]),
         let h = Int(c["height"]),
         w > 0, h > 0, w <= 32000, h <= 32000, let duration = Double(c["seconds"]),
@@ -184,73 +246,97 @@ private let midnight = NSColor(srgbRed: 0.03, green: 0.10, blue: 0.21, alpha: 0.
         srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255,
         blue: CGFloat(hex & 255) / 255, alpha: 1)
       let id = UUID()
-      var needsLabel = true
-      for canvas in canvases where canvas.globalBounds.intersects(rect) {
-        let local = rect.offsetBy(dx: -canvas.offset.x, dy: -canvas.offset.y)
-        let frame = local.insetBy(dx: -360, dy: -80).intersection(canvas.bounds)
-        let mark = Drawing(frame: frame)
-        mark.shape = local.offsetBy(dx: -frame.minX, dy: -frame.minY)
-        mark.style = c["style"]
-        mark.color = color
-        mark.stroke = min(20, max(1, line))
-        canvas.add(mark, id: id)
-        if needsLabel && !c["label"].isEmpty {
-          mark.callout(c["label"], canvas: canvas.bounds)
-          needsLabel = false
+      let paint: (CGRect) -> Void = { [weak self] rect in
+        guard let self else { return }
+        let canvases = self.canvases
+        for canvas in canvases { canvas.marks.removeValue(forKey: id)?.removeFromSuperview() }
+        let intersecting = canvases.filter { $0.globalBounds.intersects(rect) }
+        for canvas in intersecting {
+          let local = rect.offsetBy(dx: -canvas.offset.x, dy: -canvas.offset.y)
+          let frame = local.insetBy(dx: -440, dy: -600).intersection(canvas.bounds)
+          let mark = Drawing(frame: frame)
+          mark.shape = local.offsetBy(dx: -frame.minX, dy: -frame.minY)
+          mark.style = c["style"]
+          mark.color = color
+          mark.stroke = min(20, max(1, line))
+          canvas.add(mark, id: id)
         }
+        // Place the note once, on the display showing the largest part of the target,
+        // avoiding notes that live on every display.
+        let primary = intersecting.max { a, b in
+          let ra = a.globalBounds.intersection(rect)
+          let rb = b.globalBounds.intersection(rect)
+          return ra.width * ra.height < rb.width * rb.height
+        }
+        if let primary, !c["label"].isEmpty, let mark = primary.marks[id] {
+          let avoiding = canvases.flatMap { canvas in
+            canvas.marks.compactMap { key, value -> CGRect? in
+              guard key != id, let note = value.noteFrame else { return nil }
+              let global = note.offsetBy(dx: canvas.offset.x, dy: canvas.offset.y)
+              return global.offsetBy(dx: -primary.offset.x, dy: -primary.offset.y)
+            }
+          }
+          mark.callout(c["label"], canvas: primary, avoiding: avoiding)
+        }
+      }
+      paint(rect)
+      if let window, let bounds = window.bounds, bounds.intersects(rect) {
+        let relative = rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+        followers[id] = AnnotationAnchor(
+          window: window,
+          onChange: { [weak self] frame in
+            paint(relative.offsetBy(dx: frame.minX, dy: frame.minY))
+          },
+          onGone: { [weak self] in
+            // Defer so the AX callback returns before its observer is released.
+            DispatchQueue.main.async { [weak self] in
+              guard let self else { return }
+              self.removeMark(id)
+              self.retireIfIdle()
+            }
+          })
       }
       expire(id, after: duration)
     case .pointer(let point, let tool):
-      let epoch = generation
-      let from = cursor ?? CGEvent(source: nil)?.location ?? point
-      let delta = CGPoint(x: point.x - from.x, y: point.y - from.y)
-      let distance = hypot(delta.x, delta.y)
-      let bend = min(100, distance * 0.17)
-      let control = CGPoint(
-        x: (from.x + point.x) / 2 + delta.y / max(1, distance) * bend,
-        y: (from.y + point.y) / 2 - abs(delta.x) / max(1, distance) * bend)
-      let duration = reduced ? 0 : min(0.5, 0.17 + distance / 3600)
-      let start = tick()
-      repeat {
-        try Task.checkCancellation()
-        guard epoch == generation else { throw CancellationError() }
-        let t = duration == 0 ? 1 : min(1, (tick() - start) / duration)
-        let u = t * t * (3 - 2 * t)
-        let pos = CGPoint(
-          x: (1 - u) * (1 - u) * from.x + 2 * u * (1 - u) * control.x + u * u * point.x,
-          y: (1 - u) * (1 - u) * from.y + 2 * u * (1 - u) * control.y + u * u * point.y)
-        for view in canvases { view.position(pos, tool: tool, arrived: t == 1) }
-        if t >= 1 { break }
-        try await pause(8)
-      } while true
-      cursor = point
-      if [.click_element, .click_coordinate, .type_text].contains(tool) {
-        for canvas in canvases where canvas.globalBounds.contains(point) {
-          canvas.pulse(point, reduced: reduced)
+      frames.stop()
+      let start = CACurrentMediaTime()
+      if motion == nil { motion = CursorMotion(at: cursor ?? point) }
+      let animated = !reduced && (preferences?.pointerAnimation ?? true)
+      let from = motion?.position ?? point
+      let distance = hypot(point.x - from.x, point.y - from.y)
+      let duration = animated ? min(0.55, (0.13 + distance / 4200) * (preferences?.pointerSpeed.durationMultiplier ?? 1)) : 0
+      // Retarget from the live position/velocity, so a mid-flight change of destination
+      // curves into the new target instead of stopping and restarting.
+      motion?.retarget(to: point, at: start, duration: duration)
+      let render: (TimeInterval) -> Bool = { [weak self] time in
+        guard let self, var active = self.motion else { return false }
+        let previous = self.cursor ?? active.position
+        let frame = active.step(to: max(time, start))
+        self.motion = active
+        let done = !frame.inFlight
+        self.cursor = frame.position
+        for view in self.canvases {
+          view.position(frame, tool: tool, arrived: done, still: !animated || self.reduced)
+          guard !view.manual, animated, !self.reduced else { continue }
+          view.appendInkTrail(globalPoint: frame.position, at: tick(), gesture: frame.gesture)
+          if done || !view.globalBounds.contains(frame.position) {
+            if !done && !view.globalBounds.contains(previous) { continue }
+            view.fadeInkTrail()
+          }
+          if done && [.click_element, .click_coordinate, .type_text].contains(tool)
+            && view.globalBounds.contains(point) { view.pulse(point, reduced: false) }
         }
+        if done {
+          if let finish = self.pendingFinish {
+            self.pendingFinish = nil
+            finish()
+          }
+        }
+        return !done
       }
-      try await pause(reduced ? 60 : 110)
-      guard epoch == generation else { throw CancellationError() }
+      if motion?.inFlight == false { _ = render(start) }
+      else { frames.start(on: panels.first(where: { ($0.contentView as? CanvasView)?.globalBounds.contains(point) == true })?.screen, render: render) }
     }
-  }
-}
-
-private enum InkPath {
-  static func make(_ points: [CGPoint]) -> CGPath {
-    let p = CGMutablePath()
-    guard let start = points.first else { return p }
-    p.move(to: start)
-    if points.count == 1 {
-      p.addLine(to: CGPoint(x: start.x + 0.1, y: start.y))
-      return p
-    }
-    for i in 1..<points.count {
-      let a = points[i - 1]
-      let b = points[i]
-      p.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), control: a)
-    }
-    p.addLine(to: points[points.count - 1])
-    return p
   }
 }
 
@@ -260,13 +346,21 @@ private final class CanvasView: NSView {
   var globalBounds: CGRect { bounds.offsetBy(dx: offset.x, dy: offset.y) }
   var manual = false
   var onStroke: (([CGPoint]) -> Void)?
+  var onErase: (([CGPoint]) -> Void)?
   private var trail = [CGPoint]()
   private var activeStroke: Drawing?
+  private var erasing = false
+  private var inkTrail = InkTrail(capacity: 36, lifetime: 0.34)
+  private var trailFade: Task<Void, Never>?
+  let trailView = InkTrailView(frame: .zero)
   let pointer = PointerView(frame: CGRect(x: 0, y: 0, width: 220, height: 110))
   var marks = [UUID: Drawing]()
   var banner: GlassNote?
   override init(frame: NSRect) {
     super.init(frame: frame)
+    trailView.frame = bounds
+    trailView.autoresizingMask = [.width, .height]
+    addSubview(trailView)
     pointer.isHidden = true
     addSubview(pointer)
   }
@@ -277,9 +371,11 @@ private final class CanvasView: NSView {
   override func mouseDown(with event: NSEvent) {
     guard manual else { return }
     finishStroke()
+    clearInkTrail()
     let drawing = Drawing(frame: bounds)
     drawing.color = glacier
-    drawing.stroke = 4
+    drawing.stroke = 5.2
+    drawing.inkIsFilled = true
     addSubview(drawing, positioned: .below, relativeTo: pointer)
     activeStroke = drawing
     append(event)
@@ -289,12 +385,31 @@ private final class CanvasView: NSView {
     append(event)
     finishStroke()
   }
+  override func rightMouseDown(with event: NSEvent) {
+    guard manual else { return }
+    finishStroke()
+    erasing = true
+    eraseStroke(event)
+  }
+  override func rightMouseDragged(with event: NSEvent) {
+    guard manual, erasing else { return }
+    eraseStroke(event)
+  }
+  override func rightMouseUp(with event: NSEvent) {
+    guard manual, erasing else { return }
+    eraseStroke(event)
+    erasing = false
+  }
+  private func eraseStroke(_ event: NSEvent) {
+    let point = convert(event.locationInWindow, from: nil)
+    onErase?([CGPoint(x: point.x + offset.x, y: point.y + offset.y)])
+  }
   private func append(_ event: NSEvent) {
     guard let activeStroke, manual else { return }
     let point = convert(event.locationInWindow, from: nil)
     if let last = trail.last, hypot(point.x - last.x, point.y - last.y) < 1.3 { return }
     trail.append(point)
-    activeStroke.ink = InkPath.make(trail)
+    activeStroke.ink = InkRibbon.outline(for: trail, baseWidth: 5.2, profile: .pen)
     activeStroke.needsDisplay = true
     if trail.count >= 2048 {
       finishStroke()
@@ -304,9 +419,48 @@ private final class CanvasView: NSView {
   func finishStroke() {
     activeStroke?.removeFromSuperview()
     activeStroke = nil
+    erasing = false
     let global = trail.map { CGPoint(x: $0.x + offset.x, y: $0.y + offset.y) }
     trail.removeAll(keepingCapacity: true)
     if !global.isEmpty { onStroke?(global) }
+  }
+  /// Adds a point to the live agent-cursor ink trail (local rendering only).
+  func appendInkTrail(globalPoint: CGPoint, at time: TimeInterval, gesture: CursorGesture = .pointing) {
+    let local = CGPoint(x: globalPoint.x - offset.x, y: globalPoint.y - offset.y)
+    guard bounds.contains(local) else { return }
+    trailFade?.cancel()
+    trailFade = nil
+    trailView.baseWidth = gesture == .dragging ? 14 : 10
+    if inkTrail.append(local, at: time) {
+      trailView.update(points: inkTrail.points(at: time))
+    }
+  }
+  func fadeInkTrail() {
+    trailFade?.cancel()
+    guard !inkTrail.isEmpty else {
+      trailView.clear()
+      return
+    }
+    trailFade = Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        guard let self else { return }
+        let now = tick()
+        self.inkTrail.prune(now: now)
+        let points = self.inkTrail.points(at: now)
+        self.trailView.update(points: points)
+        if points.isEmpty {
+          self.trailFade = nil
+          return
+        }
+        do { try await pause(16) } catch { return }
+      }
+    }
+  }
+  func clearInkTrail() {
+    trailFade?.cancel()
+    trailFade = nil
+    inkTrail.clear()
+    trailView.clear()
   }
   func add(_ drawing: Drawing, id: UUID) {
     marks[id] = drawing
@@ -318,6 +472,8 @@ private final class CanvasView: NSView {
     activeStroke?.removeFromSuperview()
     activeStroke = nil
     trail = []
+    erasing = false
+    clearInkTrail()
   }
   func status(_ title: String, _ detail: String) {
     let width = min(510, bounds.width - 28)
@@ -331,7 +487,8 @@ private final class CanvasView: NSView {
     }
     banner?.update(title, detail: detail, color: glacier)
   }
-  func position(_ point: CGPoint, tool: Tool, arrived: Bool) {
+  func position(_ frame: CursorMotionFrame, tool: Tool, arrived: Bool, still: Bool) {
+    let point = frame.position
     pointer.isHidden = !globalBounds.contains(point)
     guard !pointer.isHidden else { return }
     let x = point.x - offset.x
@@ -340,7 +497,7 @@ private final class CanvasView: NSView {
     pointer.setFrameOrigin(CGPoint(x: x - pointer.tip.x, y: y - pointer.tip.y))
     pointer.action = tool
     pointer.arrived = arrived
-    pointer.needsDisplay = true
+    pointer.update(frame, still: still)
   }
   func pulse(_ point: CGPoint, reduced: Bool) {
     guard !reduced else { return }
@@ -411,24 +568,35 @@ private final class GlassNote: NSVisualEffectView {
 private final class Drawing: NSView {
   override var isFlipped: Bool { true }
   var ink: CGPath?
+  var inkIsFilled = false
   var shape = CGRect.zero
   var style = "", color = glacier, stroke: CGFloat = 3
-  func callout(_ value: String, canvas: CGRect) {
-    let width = min(
-      canvas.width - 12, 340,
-      ceil(
-        (value as NSString).size(withAttributes: [
-          .font: NSFont.systemFont(ofSize: 13, weight: .semibold)
-        ]).width) + 38)
-    let x = shape.minX + frame.minX
-    let y = shape.minY + frame.minY
-    let top = style == "label" ? y : (y > 46 ? y - 40 : frame.minY + shape.maxY + 6)
-    let note = GlassNote(
-      frame: CGRect(
-        x: max(6, min(x, canvas.width - width - 6)) - frame.minX,
-        y: max(6, min(top, canvas.height - 40)) - frame.minY, width: width, height: 32))
-    note.update(value, color: color)
+  /// Hit test in the drawing view's local coordinates, used by the right-drag eraser.
+  func contains(localPoint point: CGPoint) -> Bool {
+    if let noteFrame, noteFrame.contains(CGPoint(x: point.x + frame.minX, y: point.y + frame.minY)) { return true }
+    if let ink {
+      return ink.boundingBoxOfPath.insetBy(dx: -8, dy: -8).contains(point)
+    }
+    let area = shape.isEmpty ? bounds : shape
+    return area.insetBy(dx: -10, dy: -10).contains(point)
+  }
+  var noteFrame: CGRect?
+  func callout(_ value: String, canvas: CanvasView, avoiding: [CGRect] = []) {
+    let width = min(canvas.bounds.width - 24, max(118, min(350, CGFloat(value.count * 15 + 36))))
+    let note = NSHostingView(rootView: AnnotationText(value: value, accent: color).frame(width: width))
+    let target = shape.offsetBy(dx: frame.minX, dy: frame.minY)
+    let box = AnnotationEngine.place(note.fittingSize, by: target, in: canvas.bounds,
+      avoiding: avoiding + canvas.marks.values.compactMap { $0.noteFrame })
+    noteFrame = box
+    note.frame = box.offsetBy(dx: -frame.minX, dy: -frame.minY)
     addSubview(note)
+    if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+      note.alphaValue = 0
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = 0.18
+        note.animator().alphaValue = 1
+      }
+    }
   }
   override func draw(_ dirtyRect: NSRect) {
     guard let c = NSGraphicsContext.current?.cgContext else { return }
@@ -439,6 +607,18 @@ private final class Drawing: NSView {
     let path = CGMutablePath()
     if let ink {
       path.addPath(ink)
+      if inkIsFilled {
+        c.addPath(path)
+        c.setShadow(offset: .zero, blur: 9, color: color.withAlphaComponent(0.5).cgColor)
+        c.setFillColor(color.cgColor)
+        c.fillPath()
+        c.setShadow(offset: .zero, blur: 0, color: nil)
+        c.addPath(path)
+        c.setLineWidth(1.1)
+        c.setStrokeColor(NSColor.white.withAlphaComponent(0.5).cgColor)
+        c.strokePath()
+        return
+      }
     } else {
       let r = shape
       let radius = min(15, min(r.width, r.height) / 2)
@@ -488,10 +668,75 @@ private final class Drawing: NSView {
   }
 }
 
+/// Renders the transient tapered ink ribbon behind the agent cursor.
+private final class InkTrailView: NSView {
+  override var isFlipped: Bool { true }
+  var baseWidth: CGFloat = 10 {
+    didSet { if oldValue != baseWidth { needsDisplay = true } }
+  }
+  private var points = [CGPoint]()
+
+  func update(points: [CGPoint]) {
+    guard points != self.points else { return }
+    self.points = points
+    needsDisplay = true
+  }
+  func clear() {
+    guard !points.isEmpty else { return }
+    points.removeAll(keepingCapacity: true)
+    needsDisplay = true
+  }
+  override func draw(_ dirtyRect: NSRect) {
+    guard points.count > 1, let c = NSGraphicsContext.current?.cgContext else { return }
+    let path = InkRibbon.outline(for: points, baseWidth: baseWidth, profile: .trail)
+    guard !path.isEmpty else { return }
+    c.saveGState()
+    defer { c.restoreGState() }
+    c.setLineJoin(.round)
+    c.addPath(path)
+    c.setShadow(offset: .zero, blur: 12, color: glacier.withAlphaComponent(0.55).cgColor)
+    c.setFillColor(glacier.withAlphaComponent(0.9).cgColor)
+    c.fillPath()
+    c.setShadow(offset: .zero, blur: 0, color: nil)
+    c.addPath(path)
+    c.setStrokeColor(NSColor.white.withAlphaComponent(0.6).cgColor)
+    c.setLineWidth(1.1)
+    c.strokePath()
+  }
+}
+
 private final class PointerView: NSView {
   override var isFlipped: Bool { true }
   var tip = CGPoint.zero, action: Tool = .move_mouse, arrived = false
+  private var heading: CGFloat = 0
+  private var blur: CGFloat = 0
+  private var gesture: CursorGesture = .pointing
+  // Keep a fixed arrow and align its visible tip to the actual event coordinates.
+  // The local prototype carries the 28 pt sprite. Other builds use AppKit's arrow.
+  private static let sprite: (image: NSImage, hotSpot: CGPoint) = {
+    if let url = Bundle.main.url(forResource: "CUACursor", withExtension: "tiff"),
+      let image = NSImage(contentsOf: url) {
+      return (image, CGPoint(x: 4, y: 5))
+    }
+    return (NSCursor.arrow.image, NSCursor.arrow.hotSpot)
+  }()
+
+  func update(_ frame: CursorMotionFrame, still: Bool) {
+    gesture = frame.gesture
+    let speed = frame.speed
+    if still || speed < 0.5 {
+      if still { heading = 0 }
+      blur = still ? 0 : max(0, blur * 0.72)
+    } else {
+      let next = atan2(frame.velocity.y, frame.velocity.x) + .pi
+      let delta = atan2(sin(next - heading), cos(next - heading))
+      heading += delta * 0.7
+      blur = min(1, speed / 1500)
+    }
+    needsDisplay = true
+  }
   private var label: String {
+    if gesture == .dragging { return "拖拽" }
     switch action {
     case .click_element, .click_coordinate: return "点击"
     case .type_text: return "输入文字"
@@ -506,25 +751,24 @@ private final class PointerView: NSView {
     c.clear(rect)
     c.saveGState()
     c.translateBy(x: tip.x, y: tip.y)
-    let path = CGMutablePath()
-    path.move(to: CGPoint(x: -2, y: 1))
-    path.addCurve(
-      to: CGPoint(x: 1, y: -2), control1: CGPoint(x: -2.8, y: -1.5),
-      control2: CGPoint(x: -1, y: -2.8))
-    path.addLine(to: CGPoint(x: 11, y: 1.6))
-    path.addQuadCurve(to: CGPoint(x: 11, y: 6.8), control: CGPoint(x: 15.2, y: 4.5))
-    path.addQuadCurve(to: CGPoint(x: 6.7, y: 11.3), control: CGPoint(x: 7, y: 7.3))
-    path.addQuadCurve(to: CGPoint(x: 1.5, y: 11.3), control: CGPoint(x: 4.2, y: 15.6))
-    path.closeSubpath()
-    c.setLineJoin(.round)
-    c.setShadow(
-      offset: CGSize(width: 0, height: -1.4), blur: 2.6,
-      color: NSColor.black.withAlphaComponent(0.48).cgColor)
-    c.addPath(path)
-    c.setLineWidth(1.35)
-    c.setStrokeColor(NSColor.white.cgColor)
-    c.setFillColor(NSColor.black.cgColor)
-    c.drawPath(using: .fillStroke)
+    let sprite = Self.sprite
+    let scale: CGFloat = gesture == .pressing ? 0.92 : (gesture == .dragging ? 1.04 : 1)
+    c.scaleBy(x: scale, y: scale)
+    let bounds = CGRect(origin: CGPoint(x: -sprite.hotSpot.x, y: -sprite.hotSpot.y), size: sprite.image.size)
+    if blur > 0.02 {
+      for step in stride(from: 3, through: 1, by: -1) {
+        let offset = CGFloat(step) * (2.5 + 4.5 * blur)
+        sprite.image.draw(in: bounds.offsetBy(dx: cos(heading) * offset, dy: sin(heading) * offset),
+          from: .zero, operation: .sourceOver, fraction: 0.1 * blur, respectFlipped: true, hints: nil)
+      }
+    }
+    if gesture == .dragging {
+      c.setLineWidth(2.2)
+      c.setStrokeColor(glacier.withAlphaComponent(0.75).cgColor)
+      c.strokeEllipse(in: CGRect(x: -9, y: -9, width: 18, height: 18))
+    }
+    sprite.image.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1,
+      respectFlipped: true, hints: nil)
     c.restoreGState()
     if arrived {
       let x = tip.x > 100 ? tip.x - 86 : tip.x + 23

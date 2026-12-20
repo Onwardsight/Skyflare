@@ -44,12 +44,24 @@ final class Fixture: Planner {
       }, visual: { e in try await overlay.show(e) })
     overlay.begin()
     defer { overlay.reset() }
+    let started = ProcessInfo.processInfo.systemUptime
+    func report(ok: Bool, reason: String) {
+      let elapsed = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+      let payload: [String: Any] = [
+        "probe": "sandbox-integration", "ok": ok, "reason": reason, "elapsed_ms": elapsed,
+      ]
+      if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+        let line = String(data: data, encoding: .utf8)
+      {
+        print(line)
+      }
+      if !ok { exit(1) }
+    }
     do {
       try await bounded(45) { try await agent.run("离线集成测试") }
-      print("PASS")
+      report(ok: true, reason: "ok")
     } catch {
-      print("FAILED", error.localizedDescription)
-      exit(1)
+      report(ok: false, reason: error.localizedDescription)
     }
   }
 }

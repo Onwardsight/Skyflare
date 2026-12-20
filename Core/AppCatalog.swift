@@ -59,6 +59,11 @@ enum AppCatalog {
 
   static let builtinAliases: [String: String] = [
     "safari": "com.apple.Safari",
+    "safari 浏览器": "com.apple.Safari",
+    "safari浏览器": "com.apple.Safari",
+    "safari browser": "com.apple.Safari",
+    "设置": "com.apple.systempreferences",
+    "settings": "com.apple.systempreferences",
     "firefox": "org.mozilla.firefox",
     "火狐": "org.mozilla.firefox",
     "火狐浏览器": "org.mozilla.firefox",

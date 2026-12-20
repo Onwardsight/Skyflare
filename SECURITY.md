@@ -8,7 +8,7 @@ Please report vulnerabilities privately through the hosting platform's security 
 
 ## Supported versions
 
-Only the latest commit on the main branch and the current 1.0-alpha line receive security fixes. The earlier Skydive Lite 0.1/0.2 snapshots are historical records and are not supported.
+Only the latest commit on the main branch and the current 2.0.0 line receive security fixes. The earlier Skydive Lite 0.1/0.2 snapshots are historical records and are not supported.
 
 ## Known trust-boundary notes
 

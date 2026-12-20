@@ -15,6 +15,10 @@ build/
 /Releases/
 /Design/
 /Reports/
+# Third-party Skydive prototype media is kept on disk for local builds only.
+/App/OnboardingMedia/
+# Local scratch build directories created by earlier preview hosts.
+/.p0.*/
 
 # Secrets and local configuration
 .env

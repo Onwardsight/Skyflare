@@ -8,7 +8,16 @@ import SwiftUI
 enum AppBranding {
   static let displayName = "Skyflare"
   static let nameNote = "Control, reimagined."
-  static let versionDisplay = "V1.0 alpha"
+  /// Reads the bundle version so preview builds show their own identity (for example
+  /// "2.0 Alpha Preview 3") instead of a stale constant.
+  static var versionDisplay: String {
+    guard let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+      !short.isEmpty else { return "2.0.0" }
+    if short.hasPrefix("2.0-alpha-preview.") {
+      return "2.0 Alpha Preview " + short.dropFirst("2.0-alpha-preview.".count)
+    }
+    return short
+  }
   static let licenseStatus = "GPL-3.0-only 开源"
 }
 
@@ -96,7 +105,7 @@ struct AboutView: View {
                 .padding(.vertical, 2)
                 .background(.quaternary, in: Capsule())
               if let buildSuffix {
-                Text("Build \(buildSuffix)")
+                Text("构建 \(buildSuffix)")
                   .font(.caption2.monospacedDigit())
                   .foregroundStyle(.secondary)
               }
